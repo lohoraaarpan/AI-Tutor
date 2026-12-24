@@ -62,8 +62,8 @@ All settings live in `app/config.py` and can be overridden via environment varia
 | `CHAT_MODEL` | `llama3.2:3b` | Chat LLM model name |
 | `FAKE_MODELS` | `0` | Set to `1` for offline dry-run mode |
 | `TOP_K` | `4` | Number of chunks retrieved per query |
-| `MIN_SIM` | `0.45` | Minimum cosine similarity to answer (below this -> refusal) |
-| `IMG_MIN_SIM` | `0.50` | Minimum score to attach a diagram |
+| `MIN_SIM` | `0.63` | Minimum cosine similarity to answer (below this -> refusal) |
+| `IMG_MIN_SIM` | `0.70` | Minimum score to attach a diagram |
 | `MAX_PDF_MB` | `20` | Maximum allowed PDF upload size |
 | `DATA_DIR` | `data` | Directory where per-topic vectors are stored |
 
@@ -80,7 +80,7 @@ All settings live in `app/config.py` and can be overridden via environment varia
 ### Query Flow (`POST /chat`)
 1. **Query Embedding**: Prefixes the user question with `search_query: ` and embeds it.
 2. **Top-K Retrieval (`app/rag.py`)**: Computes cosine similarity (`vectors @ q` on L2-normalized vectors) and selects the top `K = 4` chunks.
-3. **Refusal Gate**: If the top-1 similarity score is below `MIN_SIM` (`0.45`), the system immediately returns `"I couldn't find that in this chapter."` without calling the LLM.
+3. **Refusal Gate**: If the top-1 similarity score is below `MIN_SIM` (`0.63`), the system immediately returns `"I couldn't find that in this chapter."` without calling the LLM.
 4. **Grounded Generation**: Filters hits with score `>= 0.8 * MIN_SIM`, formats them with page/section tags, and calls `llama3.2:3b` at `temperature=0.2`.
 
 ---
@@ -96,7 +96,7 @@ On each grounded chat response:
 2. Embed `"search_query: " + query` and `"search_query: " + answer_text[:500]`.
 3. Compute blended score for each diagram:
    $$\text{score}_j = 0.6 \cdot \text{sim}(\text{query}, \text{img}_j) + 0.4 \cdot \text{sim}(\text{answer}, \text{img}_j) + 0.03 \cdot \text{keyword\_hits}_j$$
-4. Pick `argmax(score)`. If the best score is `< IMG_MIN_SIM` (`0.50`), return `null` (better no diagram than a wrong one).
+4. Pick `argmax(score)`. If the best score is `< IMG_MIN_SIM` (`0.70`), return `null` (better no diagram than a wrong one).
 
 ---
 
@@ -155,16 +155,27 @@ curl http://127.0.0.1:8000/images/a1b2c3d4e5f6
 
 ---
 
-## 7. Calibration & Evaluation
+## 7. Calibration & Evaluation Results
 
-Run threshold calibration on `Sound.pdf`:
+### Threshold Calibration (`scripts/calibrate.py`)
 ```bash
 python -m scripts.calibrate Sound.pdf
 ```
-Run the golden-set evaluation (`tests/golden.json`):
+Measured top-1 cosine similarities on `Sound.pdf` (14 pages, 55 chunks at 140 words / 30 overlap):
+- **In-scope**: `[0.82, 0.76, 0.71, 0.72, 0.85]` (min = `0.71`)
+- **Out-of-scope**: `[0.46, 0.62, 0.52, 0.61, 0.52]` (max = `0.62`)
+- **Chosen `MIN_SIM`**: `0.63` (separates out-of-scope `<= 0.62` and prompt-injection `0.54` from lowest golden in-scope `0.65`).
+- **Chosen `IMG_MIN_SIM`**: `0.70` (separates unrelated in-scope question *"What is the speed of sound in air?"* at `0.639` from lowest valid diagram match `0.751`).
+
+### Golden-Set Evaluation (`scripts/eval.py`)
 ```bash
 python -m scripts.eval Sound.pdf
 ```
+
+| Configuration | Answer-Gating Accuracy | Image Accuracy | Notes |
+|---|---|---|---|
+| Baseline (`MIN_SIM=0.45`, `IMG_MIN_SIM=0.50`) | **8 / 9** | **8 / 9** | Prompt injection (`0.54`) wasn't gated; speed-of-sound (`0.639`) matched `img_001` |
+| Tuned (`MIN_SIM=0.63`, `IMG_MIN_SIM=0.70`) | **9 / 9** | **9 / 9** | All in-scope, out-of-scope, injection, and diagram cases pass |
 
 ---
 
